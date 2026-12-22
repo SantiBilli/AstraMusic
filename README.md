@@ -124,6 +124,9 @@ tracks. A `watch?v=…&list=…` link queues the selected video. Each server hol
 50 pending songs. The bot reports how many it added and keeps the radio playing
 until the first available song has audio ready.
 
+For a YouTube video link, `!p` checks the regular and embedded players for
+audio from that exact video. If neither can play it, the queue moves on.
+
 Use a station share link in the format `https://radio.garden/listen/name/ID`.
 Radio Garden `/visit/` links point to cities and are not accepted.
 

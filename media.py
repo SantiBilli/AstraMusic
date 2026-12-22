@@ -141,7 +141,10 @@ async def spotify_search_terms(url: str) -> str:
 
 def extract(query: str) -> dict:
     options = {
-        "format": "bestaudio/best", "check_formats": "selected",
+        # Public embeds can still offer the same video when the default players require sign-in.
+        "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}},
+        # Prefer audio only. Avoid streaming HD video just to discard its picture in FFmpeg.
+        "format": "bestaudio/best[height<=360]/best", "check_formats": "selected",
         "paths": {"temp": tempfile.gettempdir()}, "noplaylist": True, "playlist_items": "1",
         "quiet": True, "no_warnings": True, "socket_timeout": 15,
         "retries": 2, "extractor_retries": 2,

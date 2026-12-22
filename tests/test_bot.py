@@ -179,6 +179,31 @@ class PlaybackTests(unittest.IsolatedAsyncioTestCase):
             resolver.assert_awaited_once_with("De música ligera")
             audio.assert_awaited_once_with(resolver.return_value, self.channel)
 
+    async def test_play_youtube_when_only_the_embedded_player_has_formats(self):
+        link = "https://www.youtube.com/watch?v=mZ4ZFWgpeKQ"
+        ctx = SimpleNamespace(guild=self.guild, channel=self.channel, send=AsyncMock())
+        self.voice.play.side_effect = lambda source, after: after(None)
+
+        def extract_fixture(ydl, query, *, download):
+            clients = ydl.params.get("extractor_args", {}).get("youtube", {}).get("player_client", [])
+            if "web_embedded" not in clients:
+                raise yt_dlp.utils.DownloadError("Sign in to confirm you’re not a bot")
+            formats = [{"url": f"https://example.test/{height}.mp4", "height": height,
+                        "vcodec": "h264", "acodec": "aac"} for height in (360, 1080)]
+            return ydl.process_ie_result({"id": "mZ4ZFWgpeKQ", "title": "Mix Cumbia", "webpage_url": query,
+                                          "extractor": "youtube", "extractor_key": "Youtube",
+                                          "formats": formats}, download=False)
+
+        with patch.object(bot, "author_channel"), patch.object(bot, "SongAudio") as audio, \
+                patch.object(yt_dlp.YoutubeDL, "extract_info", new=extract_fixture), \
+                patch.object(yt_dlp.YoutubeDL, "dl", return_value=(True, True)):
+            await bot.bot.get_command("p").callback(ctx, query=link)
+            await asyncio.wait_for(self.player.queue.join(), 5)
+            self.assertIn("Sonando", self.channel.send.await_args.args[0])
+            self.assertIn(link, self.channel.send.await_args.args[0])
+            self.assertEqual(audio.call_args.args[0], "https://example.test/360.mp4")
+            self.voice.play.assert_called_once()
+
     async def test_skip_during_resolution_advances_queue(self):
         calls = []
 

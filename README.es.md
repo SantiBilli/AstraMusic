@@ -132,6 +132,9 @@ Un enlace `watch?v=…&list=…` pide el video que estás viendo. Entran hasta 5
 pendientes por servidor. El bot avisa cuántos agregó y la radio sigue sonando
 hasta que esté listo el audio de la primera canción disponible.
 
+Si pegás un enlace de YouTube, `!p` busca el audio de ese mismo video en los
+reproductores habitual e integrado. Si ninguno puede reproducirlo, sigue con la cola.
+
 Usá un enlace de emisora con formato `https://radio.garden/listen/nombre/ID`.
 Los enlaces `/visit/` de Radio Garden corresponden a ciudades y no se aceptan.
 
