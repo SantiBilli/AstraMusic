@@ -1,15 +1,20 @@
 import asyncio
+import os
+import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import bot
 import yt_dlp
-from media import PlaylistBatch, extract, normalize_link, parse_track, read_playlist, resolve
+from media import PlaylistBatch, YouTubeVerificationRequired, extract, normalize_link, parse_track, read_playlist, resolve
 
 LIST_URL = "https://www.youtube.com/playlist?list=PL123456789012"
+VIDEO_URL = "https://www.youtube.com/watch?v=yVOVk14DdfA"
+VERIFICATION = "ERROR: [youtube] yVOVk14DdfA: Sign in to confirm you’re not a bot."
 
 
 class LinkTests(unittest.TestCase):
@@ -53,6 +58,61 @@ class LinkTests(unittest.TestCase):
 
 
 class TrackResolutionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_verification_retries_the_same_public_video_with_isolated_cookies(self):
+        attempts = []
+        track = {"id": "yVOVk14DdfA", "url": "https://example.test/song"}
+
+        def lookup(ydl, query, *, download):
+            attempts.append((query, sorted(c.name for c in ydl.cookiejar)))
+            if len(attempts) == 1:
+                raise yt_dlp.utils.DownloadError(VERIFICATION)
+            return track
+
+        with tempfile.TemporaryDirectory() as folder, patch("media.aiohttp.ClientSession") as session, \
+                patch.object(yt_dlp.YoutubeDL, "extract_info", new=lookup):
+            path = Path(folder) / "session.txt"
+            content = ("# Netscape HTTP Cookie File\n"
+                       "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\ttest_session\tfixture\n"
+                       ".example.org\tTRUE\t/\tTRUE\t0\tother\tfixture\n")
+            path.write_text(content, encoding="utf-8")
+            get = session.return_value.__aenter__.return_value.get = MagicMock()
+            get.return_value.__aenter__.return_value.status = 200
+            with patch.dict(os.environ, {"YOUTUBE_COOKIES_FILE": str(path)}):
+                self.assertEqual(await resolve(VIDEO_URL), track)
+            self.assertEqual(attempts, [(VIDEO_URL, []), (VIDEO_URL, ["test_session"])])
+            self.assertEqual(get.call_args.kwargs["params"]["url"], VIDEO_URL)
+            self.assertEqual(path.read_text(encoding="utf-8"), content)
+
+    async def test_private_video_errors_do_not_trigger_a_session_retry(self):
+        with patch("media.extract", side_effect=yt_dlp.utils.DownloadError("Private video")) as lookup:
+            with self.assertRaises(yt_dlp.utils.DownloadError):
+                await resolve(VIDEO_URL)
+            lookup.assert_called_once_with(VIDEO_URL)
+
+    async def test_verification_does_not_send_cookies_if_public_check_fails(self):
+        with patch("media.extract", side_effect=yt_dlp.utils.DownloadError(VERIFICATION)) as lookup, \
+                patch("media.youtube_session"), patch("media.aiohttp.ClientSession") as session:
+            get = session.return_value.__aenter__.return_value.get = MagicMock()
+            get.return_value.__aenter__.return_value.status = 403
+            with self.assertRaises(YouTubeVerificationRequired):
+                await resolve(VIDEO_URL)
+            lookup.assert_called_once_with(VIDEO_URL)
+
+    async def test_verification_retries_only_the_video_from_search_once(self):
+        errors = [yt_dlp.utils.DownloadError(VERIFICATION.replace("’", "'")),
+                  yt_dlp.utils.DownloadError("private provider details")]
+        with patch("media.extract", side_effect=errors) as lookup, patch("media.youtube_session") as cookies, \
+                patch("media.aiohttp.ClientSession") as session:
+            get = session.return_value.__aenter__.return_value.get = MagicMock()
+            get.return_value.__aenter__.return_value.status = 200
+            with self.assertRaises(YouTubeVerificationRequired) as caught:
+                await resolve("Mix Lo Nuevo")
+            self.assertNotIn("private provider details", str(caught.exception))
+            self.assertEqual(lookup.call_args_list, [
+                call("https://music.youtube.com/search?q=Mix+Lo+Nuevo#songs"),
+                call(VIDEO_URL, cookies=cookies.return_value),
+            ])
+
     def test_selects_a_playable_alternate_format(self):
         formats = [{"format_id": str(rate), "url": f"https://example.test/{rate}.m4a",
                     "abr": rate, "vcodec": "none", "acodec": "aac"} for rate in (96, 192)]
@@ -240,6 +300,21 @@ class PlaybackTests(unittest.IsolatedAsyncioTestCase):
             self.player.enqueue("second", self.channel)
             await asyncio.wait_for(self.player.queue.join(), 2)
             self.assertEqual(resolver.await_count, 2)
+
+    async def test_verification_without_session_explains_the_failure_and_advances(self):
+        track = {"title": "Next song", "url": "https://example.test/audio"}
+        self.voice.play.side_effect = lambda source, after: after(None)
+        with patch.dict(os.environ, {"YOUTUBE_COOKIES_FILE": "missing-session.txt"}), \
+                patch("media.extract", side_effect=[yt_dlp.utils.DownloadError(VERIFICATION), track]), \
+                patch.object(bot, "SongAudio"):
+            self.player.enqueue(VIDEO_URL, self.channel)
+            self.player.enqueue("https://youtu.be/mZ4ZFWgpeKQ", self.channel)
+            await asyncio.wait_for(self.player.queue.join(), 3)
+        first, second = self.channel.send.await_args_list
+        self.assertIn("YouTube", first.args[0])
+        self.assertIn("verificación", first.args[0])
+        self.assertNotIn("cookies", first.args[0])
+        self.assertIn("Sonando", second.args[0])
 
     async def test_completion_advances_and_cleans_audio(self):
         info = {"title": "Song", "url": "https://example.test/audio"}

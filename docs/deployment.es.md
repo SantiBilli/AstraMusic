@@ -54,6 +54,28 @@ Un repositorio público sigue necesitando su token configurado de forma privada
 en Dokploy. Cambiar la visibilidad de GitHub no requiere otra aplicación de
 Discord. Si renombrás el repositorio, revisá la URL de origen y el webhook en Dokploy.
 
+## Sesión de YouTube
+
+El bot intenta reproducir cada video sin iniciar sesión. Si YouTube pide una
+verificación antibot, comprueba que el video sea accesible por oEmbed sin
+credenciales y reintenta una sola vez con la sesión configurada. La búsqueda
+por título y la lectura de playlists siguen siendo anónimas.
+
+Usá una cuenta dedicada y un archivo de cookies de `youtube.com` en formato
+Netscape. Quien lea el archivo puede usar esa sesión. Guardalo fuera del
+repositorio y restringí el acceso al panel de despliegue. Nunca lo incluyas
+en mensajes, logs ni capturas. YouTube puede limitar o revocar la sesión.
+
+En una aplicación Dockerfile de Dokploy, abrí **Advanced → Volumes → Add Volume
+→ File Mount**. Usá `youtube.cookies.txt` como **File Path**, pegá el contenido
+en **Content** y usá `/run/secrets/youtube_cookies` como **Mount Path**.
+Guardá y desplegá. Para Compose, montá el archivo privado de solo lectura en
+esa misma ruta. Verificá que el usuario del contenedor (UID 1000) pueda leerlo.
+
+Si la sesión vence, reemplazá el contenido y volvé a desplegar. Para revocar
+el acceso, cerrá esa sesión en Google y quitá el montaje. Si falta el archivo
+o falla la verificación, el bot avisa en Discord y sigue con la cola.
+
 ## Persistencia y actualizaciones
 
 El volumen `radio_data` se monta en `/app/data`; Compose configura

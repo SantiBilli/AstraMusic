@@ -125,7 +125,9 @@ tracks. A `watch?v=…&list=…` link queues the selected video. Each server hol
 until the first available song has audio ready.
 
 For a YouTube video link, `!p` checks the regular and embedded players for
-audio from that exact video. If neither can play it, the queue moves on.
+audio from that exact video. If YouTube asks for verification, the bot can
+retry once with an [optional dedicated session](docs/deployment.md#youtube-session).
+If playback still fails, the queue moves on.
 
 Use a station share link in the format `https://radio.garden/listen/name/ID`.
 Radio Garden `/visit/` links point to cities and are not accepted.
@@ -153,6 +155,7 @@ Radio preferences persist; music queues do not survive process restarts.
 | --- | --- | --- |
 | `DISCORD_TOKEN` | Yes, to run the bot | Your own Discord bot token. Tests do not need it. |
 | `RADIO_STATE_FILE` | No | `data/radio.json` locally; Compose sets `/app/data/radio.json`. |
+| `YOUTUBE_COOKIES_FILE` | No | Path to a mounted YouTube session file. Defaults to `/run/secrets/youtube_cookies`. |
 
 Compose mounts the named volume `radio_data` at `/app/data`. Preserve it when
 redeploying. `docker compose down` keeps it; `docker compose down -v` deletes it.

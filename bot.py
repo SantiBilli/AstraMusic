@@ -9,7 +9,7 @@ import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from media import load_playlist, parse_track, resolve
+from media import YouTubeVerificationRequired, load_playlist, parse_track, resolve
 from nickname import NicknameManager
 from radio import get_station, normalize_radio_link, resolve_stream
 from state import NicknameStore, RadioStore
@@ -274,6 +274,10 @@ class Player:
             await self.audio(info, channel)
         except asyncio.CancelledError:
             raise
+        except YouTubeVerificationRequired as error:
+            log.warning("YouTube verification required: %s", error)
+            await self.announce(channel, "⚠️ YouTube pidió una verificación y no pude abrir el video. "
+                                         "Revisá la sesión de YouTube del bot. Sigo con la cola.")
         except Exception as error:
             # Do not expose signed stream URLs or credentials in chat/logs.
             log.warning("Playback failed: %s", type(error).__name__)

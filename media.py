@@ -1,10 +1,14 @@
 """Resolve song requests and enumerate YouTube playlist entries."""
 import asyncio
+import io
+import logging
+import os
 import re
 import tempfile
 import threading
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import aiohttp
@@ -139,7 +143,39 @@ async def spotify_search_terms(url: str) -> str:
         return title
 
 
-def extract(query: str) -> dict:
+class YouTubeVerificationRequired(Exception):
+    """YouTube challenged the public request and no verified retry was possible."""
+
+
+_VERIFICATION = re.compile(r"\[youtube\] ([a-zA-Z0-9_-]{11}): Sign in to confirm you[’']re not a bot")
+
+
+def youtube_session() -> io.StringIO:
+    path = Path(os.getenv("YOUTUBE_COOKIES_FILE", "/run/secrets/youtube_cookies"))
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        raise YouTubeVerificationRequired("session file unavailable") from None
+
+    # yt-dlp writes back to cookiefile on close. Give each request its own in-memory
+    # copy and discard unrelated domains and malformed rows before yt-dlp can log them.
+    rows = []
+    for line in lines:
+        fields = line.removeprefix("#HttpOnly_").split("\t")
+        if len(fields) != 7:
+            continue
+        domain, subdomains, _, secure, expires, name, value = fields
+        if (re.fullmatch(r"\.?([a-z0-9-]+\.)*youtube\.com", domain, re.I)
+                and subdomains == ("TRUE" if domain.startswith(".") else "FALSE")
+                and secure in {"TRUE", "FALSE"} and re.fullmatch(r"[0-9]*", expires)
+                and name and value):
+            rows.append(line)
+    if not rows:
+        raise YouTubeVerificationRequired("no usable YouTube cookies")
+    return io.StringIO("# Netscape HTTP Cookie File\n" + "\n".join(rows) + "\n")
+
+
+def extract(query: str, *, cookies: io.StringIO | None = None) -> dict:
     options = {
         # Public embeds can still offer the same video when the default players require sign-in.
         "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}},
@@ -150,6 +186,10 @@ def extract(query: str) -> dict:
         "retries": 2, "extractor_retries": 2,
         "js_runtimes": {"deno": {}},
     }
+    if cookies is not None:
+        options["cookiefile"] = cookies
+        # Authenticated provider errors can include request data.
+        options["logger"] = logging.Logger("youtube.session", level=logging.CRITICAL + 1)
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(query, download=False)
     if info and "entries" in info:
@@ -161,12 +201,38 @@ def extract(query: str) -> dict:
     return info
 
 
+async def lookup(query: str) -> dict:
+    try:
+        return await asyncio.to_thread(extract, query)
+    except yt_dlp.utils.DownloadError as error:
+        match = _VERIFICATION.search(yt_dlp.utils.remove_terminal_sequences(str(error)))
+        if not match:
+            raise
+        url = f"https://www.youtube.com/watch?v={match[1]}"
+        if query.startswith("https://www.youtube.com/watch?") and query != url:
+            raise
+
+    # Never run a search or open private videos with the deployment's session.
+    cookies = await asyncio.to_thread(youtube_session)
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.get("https://www.youtube.com/oembed", params={"url": url, "format": "json"},
+                                   allow_redirects=False) as response:
+                if response.status != 200:
+                    raise YouTubeVerificationRequired("public video check failed")
+        return await asyncio.to_thread(extract, url, cookies=cookies)
+    except (aiohttp.ClientError, TimeoutError):
+        raise YouTubeVerificationRequired("public video check failed") from None
+    except (yt_dlp.utils.DownloadError, ValueError):
+        raise YouTubeVerificationRequired("session retry failed") from None
+
+
 async def search_track(terms: str) -> dict:
     query = urlencode({"q": terms})
     try:
-        return await asyncio.to_thread(extract, f"https://music.youtube.com/search?{query}#songs")
+        return await lookup(f"https://music.youtube.com/search?{query}#songs")
     except (ValueError, yt_dlp.utils.DownloadError):
-        return await asyncio.to_thread(extract, f"ytsearch1:{terms} audio")
+        return await lookup(f"ytsearch1:{terms} audio")
 
 
 async def resolve(value: str) -> dict:
@@ -177,5 +243,5 @@ async def resolve(value: str) -> dict:
         query = await spotify_search_terms(query)
     async with asyncio.timeout(90):
         if kind == "youtube":
-            return await asyncio.to_thread(extract, query)
+            return await lookup(query)
         return await search_track(query)

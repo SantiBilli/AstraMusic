@@ -1,6 +1,8 @@
 .env
 .env.*
 !.env.example
+*cookies*.txt
+youtube_cookies
 .venv/
 __pycache__/
 *.pyc
