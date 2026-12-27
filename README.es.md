@@ -132,10 +132,11 @@ Un enlace `watch?v=…&list=…` pide el video que estás viendo. Entran hasta 5
 pendientes por servidor. El bot avisa cuántos agregó y la radio sigue sonando
 hasta que esté listo el audio de la primera canción disponible.
 
-Si pegás un enlace de YouTube, `!p` busca el audio de ese mismo video en los
-reproductores habitual e integrado. Si YouTube pide verificación, el bot puede
-reintentar una vez con una [sesión dedicada opcional](docs/deployment.es.md#sesión-de-youtube).
-Si no consigue reproducirlo, sigue con la cola.
+Si pegás un enlace de YouTube, `!p` intenta reproducir primero ese video.
+Si YouTube pide verificación antibot, el bot busca en SoundCloud una versión
+que coincida en título y duración. Si la encuentra, avisa en Discord y enlaza
+la publicación alternativa. Las grabaciones pueden diferir. Si no encuentra
+una coincidencia, sigue con la cola. No necesitás iniciar sesión ni dejar tu PC encendida.
 
 Usá un enlace de emisora con formato `https://radio.garden/listen/nombre/ID`.
 Los enlaces `/visit/` de Radio Garden corresponden a ciudades y no se aceptan.
@@ -163,7 +164,6 @@ La configuración de radio es persistente; las colas se pierden al reiniciar el 
 | --- | --- | --- |
 | `DISCORD_TOKEN` | Sí, para ejecutar el bot | Token de tu bot de Discord. Las pruebas no lo necesitan. |
 | `RADIO_STATE_FILE` | No | `data/radio.json` localmente; Compose configura `/app/data/radio.json`. |
-| `YOUTUBE_COOKIES_FILE` | No | Ruta del archivo de sesión de YouTube. Por defecto usa `/run/secrets/youtube_cookies`. |
 
 Compose monta el volumen `radio_data` en `/app/data`. Conservalo al desplegar.
 `docker compose down` lo mantiene; `docker compose down -v` lo elimina.

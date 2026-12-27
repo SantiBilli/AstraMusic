@@ -1,8 +1,6 @@
 .git
 .env
 .env.*
-**/*cookies*.txt
-**/youtube_cookies
 .venv
 __pycache__
 tests

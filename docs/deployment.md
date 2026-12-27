@@ -52,28 +52,6 @@ A public repository still needs its token configured privately in Dokploy.
 Changing GitHub visibility does not require another Discord application.
 If you rename the repository, verify the Git source URL and webhook in Dokploy.
 
-## YouTube session
-
-The bot first tries each video without signing in. If YouTube requests bot
-verification, it checks public oEmbed access without credentials and retries
-that video once with the configured session. Searches and playlist enumeration
-remain anonymous.
-
-Use a dedicated account and a Netscape cookie file limited to `youtube.com`.
-Anyone who can read the file can use the session. Store it outside the repo
-and restrict access to the deployment dashboard. Keep it out of messages,
-logs and screenshots. YouTube may limit or revoke the session.
-
-For a Dokploy Dockerfile application, open **Advanced → Volumes → Add Volume
-→ File Mount**. Set **File Path** to `youtube.cookies.txt`, paste the file into
-**Content**, and set **Mount Path** to `/run/secrets/youtube_cookies`. Save and
-deploy. For Compose, mount the private file read-only at that same path.
-Ensure the container user (UID 1000) can read it.
-
-If the session expires, replace the file contents and redeploy. To revoke
-access, sign out of that session in Google and remove the mount. If the file
-is missing or verification fails, the bot informs Discord and advances the queue.
-
 ## Persistence and updates
 
 The named volume `radio_data` mounts at `/app/data`; Compose sets

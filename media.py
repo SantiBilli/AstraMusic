@@ -1,14 +1,11 @@
 """Resolve song requests and enumerate YouTube playlist entries."""
 import asyncio
-import io
-import logging
-import os
 import re
 import tempfile
 import threading
+import unicodedata
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import aiohttp
@@ -143,39 +140,7 @@ async def spotify_search_terms(url: str) -> str:
         return title
 
 
-class YouTubeVerificationRequired(Exception):
-    """YouTube challenged the public request and no verified retry was possible."""
-
-
-_VERIFICATION = re.compile(r"\[youtube\] ([a-zA-Z0-9_-]{11}): Sign in to confirm you[’']re not a bot")
-
-
-def youtube_session() -> io.StringIO:
-    path = Path(os.getenv("YOUTUBE_COOKIES_FILE", "/run/secrets/youtube_cookies"))
-    try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
-    except (OSError, UnicodeError):
-        raise YouTubeVerificationRequired("session file unavailable") from None
-
-    # yt-dlp writes back to cookiefile on close. Give each request its own in-memory
-    # copy and discard unrelated domains and malformed rows before yt-dlp can log them.
-    rows = []
-    for line in lines:
-        fields = line.removeprefix("#HttpOnly_").split("\t")
-        if len(fields) != 7:
-            continue
-        domain, subdomains, _, secure, expires, name, value = fields
-        if (re.fullmatch(r"\.?([a-z0-9-]+\.)*youtube\.com", domain, re.I)
-                and subdomains == ("TRUE" if domain.startswith(".") else "FALSE")
-                and secure in {"TRUE", "FALSE"} and re.fullmatch(r"[0-9]*", expires)
-                and name and value):
-            rows.append(line)
-    if not rows:
-        raise YouTubeVerificationRequired("no usable YouTube cookies")
-    return io.StringIO("# Netscape HTTP Cookie File\n" + "\n".join(rows) + "\n")
-
-
-def extract(query: str, *, cookies: io.StringIO | None = None) -> dict:
+def extract(query: str) -> dict:
     options = {
         # Public embeds can still offer the same video when the default players require sign-in.
         "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}},
@@ -186,10 +151,6 @@ def extract(query: str, *, cookies: io.StringIO | None = None) -> dict:
         "retries": 2, "extractor_retries": 2,
         "js_runtimes": {"deno": {}},
     }
-    if cookies is not None:
-        options["cookiefile"] = cookies
-        # Authenticated provider errors can include request data.
-        options["logger"] = logging.Logger("youtube.session", level=logging.CRITICAL + 1)
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(query, download=False)
     if info and "entries" in info:
@@ -201,30 +162,89 @@ def extract(query: str, *, cookies: io.StringIO | None = None) -> dict:
     return info
 
 
+class YouTubeBlocked(Exception):
+    def __init__(self):
+        super().__init__("YouTube pidió verificación y no encontré una versión equivalente en SoundCloud.")
+
+
+def search_metadata(query: str) -> list[dict]:
+    # Only inspect public search metadata. Resolve a stream for the chosen track once.
+    options = {"quiet": True, "no_warnings": True, "extract_flat": True,
+               "socket_timeout": 8, "retries": 1, "extractor_retries": 1}
+    with yt_dlp.YoutubeDL(options) as ydl:
+        result = ydl.extract_info(query, download=False)
+        return [item for item in (result or {}).get("entries", []) if item]
+
+
+def title_words(title: str) -> list[str]:
+    text = unicodedata.normalize("NFKD", title.casefold())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = re.sub(r"\b(official (music )?(video|audio)|video oficial|audio oficial)\b", "", text)
+    text = re.sub(r"\bset en vivo\b", "set", text)
+    if re.search(r"\bmix\b", text):
+        text = re.sub(r"\benganchado\b", "", text)
+    return re.findall(r"[^\W_]+", text)
+
+
+def public_track(item: dict) -> bool:
+    duration = item.get("duration")
+    return bool(item.get("id") and item.get("title") and isinstance(duration, (int, float)) and duration > 0
+                and not item.get("is_live") and item.get("live_status") not in {"is_live", "is_upcoming"}
+                and item.get("availability") in {None, "public", "unlisted"}
+                and not (item.get("format_id") or "").endswith("_preview"))
+
+
+def same_recording(video: dict, track: dict) -> bool:
+    if not public_track(track):
+        return False
+    # Allow small differences in the intro/outro, but keep all version, venue and year terms.
+    tolerance = min(20, max(2, video["duration"] * 0.005))
+    if abs(track["duration"] - video["duration"]) > tolerance:
+        return False
+    words = title_words(video["title"])
+    other = title_words(track["title"])
+    if words == other and len(words) >= 3 and re.search(r"[|–—-]", video["title"]):
+        return True
+    author = title_words(video.get("uploader") or "")
+    uploader = title_words(track.get("uploader") or "")
+    return bool(author and ((author == uploader and words == other) or author + words == other))
+
+
+async def soundcloud_alternative(video_id: str) -> dict:
+    videos = await asyncio.to_thread(search_metadata, f"ytsearch5:{video_id}")
+    video = next((v for v in videos if v.get("id") == video_id and public_track(v)), None)
+    if not video:
+        raise YouTubeBlocked()
+    terms = " ".join(title_words(video["title"]))
+    if not terms:
+        raise YouTubeBlocked()
+    candidates = await asyncio.to_thread(search_metadata, f"scsearch8:{terms}")
+    for item in candidates:
+        url = item.get("webpage_url") or ""
+        if (re.fullmatch(r"https://soundcloud\.com/[\w-]+/[\w-]+", url, re.ASCII)
+                and same_recording(video, item)):
+            track = await asyncio.to_thread(extract, url)
+            if track.get("id") == item.get("id") and same_recording(video, track):
+                return {**track, "webpage_url": url, "soundcloud_alternative": True}
+            break
+    raise YouTubeBlocked()
+
+
 async def lookup(query: str) -> dict:
     try:
         return await asyncio.to_thread(extract, query)
     except yt_dlp.utils.DownloadError as error:
-        match = _VERIFICATION.search(yt_dlp.utils.remove_terminal_sequences(str(error)))
+        message = yt_dlp.utils.remove_terminal_sequences(str(error))
+        match = re.search(r"\[youtube\] ([a-zA-Z0-9_-]{11}): Sign in to confirm you[’']re not a bot", message)
         if not match:
             raise
-        url = f"https://www.youtube.com/watch?v={match[1]}"
-        if query.startswith("https://www.youtube.com/watch?") and query != url:
+        if query.startswith("https://www.youtube.com/watch?") and query != f"https://www.youtube.com/watch?v={match[1]}":
             raise
-
-    # Never run a search or open private videos with the deployment's session.
-    cookies = await asyncio.to_thread(youtube_session)
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
-            async with session.get("https://www.youtube.com/oembed", params={"url": url, "format": "json"},
-                                   allow_redirects=False) as response:
-                if response.status != 200:
-                    raise YouTubeVerificationRequired("public video check failed")
-        return await asyncio.to_thread(extract, url, cookies=cookies)
-    except (aiohttp.ClientError, TimeoutError):
-        raise YouTubeVerificationRequired("public video check failed") from None
-    except (yt_dlp.utils.DownloadError, ValueError):
-        raise YouTubeVerificationRequired("session retry failed") from None
+        async with asyncio.timeout(25):
+            return await soundcloud_alternative(match[1])
+    except (yt_dlp.utils.DownloadError, TimeoutError, ValueError):
+        raise YouTubeBlocked() from None
 
 
 async def search_track(terms: str) -> dict:

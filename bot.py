@@ -9,7 +9,7 @@ import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from media import YouTubeVerificationRequired, load_playlist, parse_track, resolve
+from media import YouTubeBlocked, load_playlist, parse_track, resolve
 from nickname import NicknameManager
 from radio import get_station, normalize_radio_link, resolve_stream
 from state import NicknameStore, RadioStore
@@ -250,7 +250,8 @@ class Player:
                 self.radio_status = "sonando"
             else:
                 title = discord.utils.escape_markdown(info.get("title", "Canción"))[:180]
-                await self.announce(channel, f"🎶 Sonando: **{title}**\n{info.get('webpage_url', '')}")
+                source_note = " (versión de SoundCloud)" if info.get("soundcloud_alternative") else ""
+                await self.announce(channel, f"🎶 Sonando: **{title}**{source_note}\n{info.get('webpage_url', '')}")
             while not finished.is_set():
                 try:
                     await asyncio.wait_for(finished.wait(), timeout=VOICE_CHECK_INTERVAL)
@@ -274,10 +275,9 @@ class Player:
             await self.audio(info, channel)
         except asyncio.CancelledError:
             raise
-        except YouTubeVerificationRequired as error:
-            log.warning("YouTube verification required: %s", error)
-            await self.announce(channel, "⚠️ YouTube pidió una verificación y no pude abrir el video. "
-                                         "Revisá la sesión de YouTube del bot. Sigo con la cola.")
+        except YouTubeBlocked as error:
+            log.warning("YouTube verification required, no playable match")
+            await self.announce(channel, f"⚠️ {error} Sigo con la cola.")
         except Exception as error:
             # Do not expose signed stream URLs or credentials in chat/logs.
             log.warning("Playback failed: %s", type(error).__name__)
